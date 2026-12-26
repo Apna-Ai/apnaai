@@ -6,7 +6,7 @@ const randomHex = (n = 32) => { const b = new Uint8Array(n); crypto.getRandomVal
 async function digest(value) { return hex(await crypto.subtle.digest("SHA-256", enc.encode(value))); }
 async function passwordHash(password, salt) {
   const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
-  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode(salt), iterations: 310000, hash: "SHA-256" }, key, 256));
+  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode(salt), iterations: 100000, hash: "SHA-256" }, key, 256));
 }
 function getCookie(request, name) {
   const raw = request.headers.get("Cookie") || "";
@@ -22,7 +22,7 @@ async function currentUser(request, db) {
   const row = await db.prepare("SELECT users.id, users.email, users.name FROM sessions JOIN users ON users.id=sessions.user_id WHERE sessions.token_hash=? AND sessions.expires_at>?").bind(await digest(token), Date.now()).first();
   return row || null;
 }
-export async function onRequest({ request, env }) {
+async function handleRequest({ request, env }) {
   if (!env.AUTH_DB) return json({ error: "Account service is not configured." }, 503);
   if (request.method !== "POST" && request.method !== "GET") return json({ error: "Method not allowed." }, 405, { Allow: "GET, POST" });
   const action = new URL(request.url).pathname.split("/").filter(Boolean).pop() || "";
@@ -63,4 +63,14 @@ export async function onRequest({ request, env }) {
   const expires = Date.now() + 30 * 24 * 60 * 60 * 1000;
   await env.AUTH_DB.prepare("INSERT INTO sessions (token_hash,user_id,expires_at,created_at) VALUES (?,?,?,?)").bind(await digest(token), user.id, expires, Date.now()).run();
   return json({ ok: true, user: { id: user.id, name: user.name, email: user.email } }, 200, { "Set-Cookie": sessionCookie(token, 30 * 24 * 60 * 60) });
+}
+
+// Keep unexpected runtime failures in JSON format for the signup frontend.
+export async function onRequest(context) {
+  try {
+    return await handleRequest(context);
+  } catch (error) {
+    console.error("ApnaAI auth API runtime error:", error?.stack || error);
+    return json({ error: "Account service temporarily unavailable. Please try again." }, 500);
+  }
 }
